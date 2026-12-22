@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STL Вьюер</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#090b10;color:#e2e8f0;font:13px monospace;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header{padding:8px 10px;background:#11151f;border-bottom:1px solid #1e2638;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input[type=file]{background:#1a202c;border:1px solid #334155;padding:4px 8px;border-radius:4px;color:#38bdf8}
+canvas{flex:1;min-height:0;width:100%;display:block;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+</head>
+<body>
+<header>
+  <input type="file" id="f" accept=".stl">
+  <span id="info">Демо-фигура · Выбери или брось любой .STL файл на экран</span>
+</header>
+<canvas id="c"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),info=document.getElementById('info');
+let tris=[],maxDim=1,rx=0.4,ry=0.6,zoom=1,drag=null;
+
+function setTris(raw, customText){
+  tris=raw;
+  if(!tris.length)return info.textContent='Не удалось прочитать STL';
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,minZ=Infinity,maxZ=-Infinity;
+  for(const t of tris)for(const[x,y,z]of t){
+    if(x<minX)minX=x;if(x>maxX)maxX=x;
+    if(y<minY)minY=y;if(y>maxY)maxY=y;
+    if(z<minZ)minZ=z;if(z>maxZ)maxZ=z;
+  }
+  const cx=(minX+maxX)/2,cy=(minY+maxY)/2,cz=(minZ+maxZ)/2;
+  maxDim=Math.max(maxX-minX,maxY-minY,maxZ-minZ)||1;
+  tris=tris.map(t=>t.map(([x,y,z])=>[x-cx,y-cy,z-cz]));
+  zoom=1;
+  info.textContent=customText||`Полигонов: ${tris.length} · Размер: ${(maxX-minX).toFixed(1)}×${(maxY-minY).toFixed(1)}×${(maxZ-minZ).toFixed(1)} мм`;
+}
+
+function loadSTL(buf){
+  const parsed=[];
+  const dv=new DataView(buf);
+  const expectedBinSize=buf.byteLength>=84?84+dv.getUint32(80,true)*50:0;
+  const isBinary=buf.byteLength>=84&&Math.abs(buf.byteLength-expectedBinSize)<=2;
+
+  if(!isBinary){
+    const full=new TextDecoder().decode(buf);
+    const re=/vertex\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/gi;
+    let m,pts=[];
+    while((m=re.exec(full))){
+      const p=[+m[1],+m[2],+m[3]];
+      if(p.every(Number.isFinite))pts.push(p);
+      if(pts.length===3){parsed.push(pts);pts=[]}
+    }
+  }else{
+    const n=dv.getUint32(80,true);
+    for(let i=0;i<n;i++){
+      const o=84+i*50;
+      if(o+48>buf.byteLength)break;
+      const p=[];
+      for(let v=0;v<3;v++){
+        const vo=o+12+v*12;
+        const pt=[dv.getFloat32(vo,true),dv.getFloat32(vo+4,true),dv.getFloat32(vo+8,true)];
+        if(pt.every(Number.isFinite))p.push(pt);
+      }
+      if(p.length===3)parsed.push(p);
+    }
+  }
+  setTris(parsed);
+}
+
+// Встроенная демо-фигура (икосаэдр) при запуске
+const t=(1+Math.sqrt(5))/2;
+const V=[[-1,t,0],[1,t,0],[-1,-t,0],[1,-t,0],[0,-1,t],[0,1,t],[0,-1,-t],[0,1,-t],[t,0,-1],[t,0,1],[-t,0,-1],[-t,0,1]];
+const F=[[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];
+setTris(F.map(f=>f.map(i=>V[i])),'Демо-фигура · Выбери или брось любой .STL файл на экран');
+
+document.getElementById('f').onchange=e=>e.target.files[0]?.arrayBuffer().then(loadSTL);
+window.ondragover=e=>e.preventDefault();
+window.ondrop=e=>{e.preventDefault();e.dataTransfer.files[0]?.arrayBuffer().then(loadSTL)};
+cv.onpointerdown=e=>drag={x:e.clientX,y:e.clientY};
+window.onpointerup=()=>drag=null;
+window.onpointermove=e=>{if(drag){ry+=(e.clientX-drag.x)*0.01;rx+=(e.clientY-drag.y)*0.01;drag={x:e.clientX,y:e.clientY}}};
+cv.onwheel=e=>{e.preventDefault();zoom=Math.max(0.1,Math.min(20,zoom*Math.exp(-e.deltaY*0.001)))};
+
+function draw(){
+  const W=cv.width=cv.clientWidth||window.innerWidth;
+  const H=cv.height=cv.clientHeight||(window.innerHeight-40);
+  ctx.fillStyle='#090b10';ctx.fillRect(0,0,W,H);
+  if(!tris.length)return requestAnimationFrame(draw);
+  if(!drag)ry+=0.006;
+
+  const sc=(Math.min(W,H)*0.55/maxDim)*zoom;
+  const cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+  const rot=([x,y,z])=>{
+    const x1=x*cy-y*sy,y1=x*sy+y*cy;
+    return[x1,y1*cx+z*sx,z*cx-y1*sx];
+  };
+
+  const list=tris.map(t=>{
+    const p=t.map(rot);
+    const ux=p[1][0]-p[0][0],uy=p[1][1]-p[0][1],uz=p[1][2]-p[0][2];
+    const vx=p[2][0]-p[0][0],vy=p[2][1]-p[0][1],vz=p[2][2]-p[0][2];
+    const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+    const len=Math.hypot(nx,ny,nz)||1;
+    const light=Math.max(0.18,(nx*0.45-ny*0.6+nz*0.65)/len);
+    return{p,light,d:(p[0][1]+p[1][1]+p[2][1])/3};
+  }).sort((a,b)=>b.d-a.d);
+
+  for(const{p,light}of list){
+    ctx.beginPath();
+    p.forEach(([x,y,z],i)=>{
+      const sx=W/2+x*sc,sy=H/2-z*sc;
+      i===0?ctx.moveTo(sx,sy):ctx.lineTo(sx,sy);
+    });
+    ctx.closePath();
+    const c=Math.round(light*230);
+    ctx.fillStyle=`rgb(${c*0.18|0},${c*0.72|0},${c})`;
+    ctx.fill();
+  }
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
+
